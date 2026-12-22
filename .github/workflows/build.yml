@@ -18,6 +18,7 @@ jobs:
       - working-directory: hr_party
         run: |
           flutter create --org com.hrparty --project-name app --platforms=android .
+          for s in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do convert hosting/logo.png -resize "${s#*:}x${s#*:}^" -gravity center -extent "${s#*:}x${s#*:}" "android/app/src/main/res/mipmap-${s%:*}/ic_launcher.png"; done
           sed -i 's/flutter.minSdkVersion/23/' android/app/build.gradle*
           sed -i 's/android:label="app"/android:label="HR PARTY"/' android/app/src/main/AndroidManifest.xml
           grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml || sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/><application#' android/app/src/main/AndroidManifest.xml
