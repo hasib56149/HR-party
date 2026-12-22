@@ -14,6 +14,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+      - run: sudo apt-get update && sudo apt-get install -y imagemagick
       - run: unzip -o hr_party_firebase_ready.zip
       - working-directory: hr_party
         run: |
