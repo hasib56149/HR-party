@@ -16,6 +16,7 @@ jobs:
           channel: stable
       - run: sudo apt-get update && sudo apt-get install -y imagemagick
       - run: unzip -o hr_party_firebase_ready.zip
+      - run: cp seller_panel.dart hr_party/lib/screens/seller_panel.dart
       - working-directory: hr_party
         run: |
           flutter create --org com.hrparty --project-name app --platforms=android .
