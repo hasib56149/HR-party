@@ -16,7 +16,13 @@ jobs:
           channel: stable
       - run: sudo apt-get update && sudo apt-get install -y imagemagick
       - run: unzip -o hr_party_firebase_ready.zip
-      - run: cp seller_panel.dart hr_party/lib/screens/seller_panel.dart
+      - run: |
+          cp seller_panel.dart rooms.dart hr_party/lib/screens/
+          cd hr_party/lib/screens
+          sed -i "s#onTap: () => ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Rooms come in the next step'))),#onTap: () => openMyRoom(context),#" home_tab.dart
+          sed -i "s#    _roomGrid(),#    const RoomGrid(),#" home_tab.dart
+          sed -i "1i import 'rooms.dart';" home_tab.dart
+          sed -i 's#https://${Firebase.app().options.projectId}.web.app/#https://hasib56149.github.io/hr-party-link/#' referral_page.dart
       - working-directory: hr_party
         run: |
           flutter create --org com.hrparty --project-name app --platforms=android .
