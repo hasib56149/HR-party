@@ -23,6 +23,7 @@ jobs:
           sed -i "s#    _roomGrid(),#    const RoomGrid(),#" home_tab.dart
           sed -i "1i import 'rooms.dart';" home_tab.dart
           sed -i 's#https://${Firebase.app().options.projectId}.web.app/#https://hasib56149.github.io/hr-party-link/#' referral_page.dart
+      - run: python3 patch.py
       - working-directory: hr_party
         run: |
           flutter create --org com.hrparty --project-name app --platforms=android .
