@@ -38,6 +38,35 @@ Widget netImg(String url, {BoxFit? fit, double? width, double? height, ImageErro
 
 Future<String> dataUri(XFile x) async => 'data:image/jpeg;base64,${base64Encode(await x.readAsBytes())}';
 
+String? _idFor;
+Future<void> ensureId() async {
+  final uid = _uid;
+  if (_idFor == uid) return;
+  _idFor = uid;
+  final user = _db.collection('users').doc(uid);
+  try {
+    final d = await user.get();
+    if (!d.exists) {
+      _idFor = null;
+      return;
+    }
+    if (d.data()?['numericId'] != null) return;
+    for (var i = 0; i < 5; i++) {
+      final id = '${100000 + Random.secure().nextInt(900000)}';
+      try {
+        final b = _db.batch();
+        b.set(_db.collection('userIds').doc(id), {'uid': uid});
+        b.update(user, {'numericId': id});
+        await b.commit();
+        return;
+      } catch (_) {}
+    }
+    _idFor = null;
+  } catch (_) {
+    _idFor = null;
+  }
+}
+
 class RoomBg extends StatelessWidget {
   final Widget child;
   final int theme;
@@ -144,7 +173,9 @@ class _CreateState extends State<CreateRoomPage> {
 class RoomGrid extends StatelessWidget {
   const RoomGrid({super.key});
   @override
-  Widget build(BuildContext context) => StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+  Widget build(BuildContext context) {
+    ensureId();
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
     stream: _db.collection('rooms').orderBy('at', descending: true).limit(30).snapshots(),
     builder: (context, s) {
       final docs = s.data?.docs ?? [];
@@ -166,6 +197,7 @@ class RoomGrid extends StatelessWidget {
               ])),
         ]);
     });
+  }
 }
 
 class RoomPage extends StatefulWidget {
@@ -349,7 +381,7 @@ class _RoomState extends State<RoomPage> {
           CircleAvatar(radius: 46, backgroundImage: picOf('${d['avatarUrl'] ?? ''}')),
           const SizedBox(height: 8),
           Text('${d['name'] ?? name}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-          Text('ID: ${uid.substring(0, min(8, uid.length))}'),
+          Text('ID: ${d['numericId'] ?? '...'}'),
           const SizedBox(height: 10),
           Wrap(spacing: 10, alignment: WrapAlignment.center, children: [
             OutlinedButton(onPressed: () { Navigator.pop(ctx); _giftSheet(uid, name); }, child: const Text('🎁 Gift')),
