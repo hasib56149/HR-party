@@ -27,6 +27,17 @@ ImageProvider _img(String? s) => (s == null || s.isEmpty)
     ? const AssetImage('assets/images/logo.png')
     : MemoryImage(base64Decode(s)) as ImageProvider;
 
+ImageProvider picOf(String u) => u.isEmpty
+    ? const AssetImage('assets/images/logo.png')
+    : u.startsWith('data:')
+        ? MemoryImage(Uri.parse(u).data!.contentAsBytes())
+        : NetworkImage(u) as ImageProvider;
+
+Widget netImg(String url, {BoxFit? fit, double? width, double? height, ImageErrorWidgetBuilder? errorBuilder}) =>
+    Image(image: picOf(url), fit: fit, width: width, height: height, errorBuilder: errorBuilder, gaplessPlayback: true);
+
+Future<String> dataUri(XFile x) async => 'data:image/jpeg;base64,${base64Encode(await x.readAsBytes())}';
+
 class RoomBg extends StatelessWidget {
   final Widget child;
   final int theme;
@@ -167,7 +178,7 @@ class RoomPage extends StatefulWidget {
 class _RoomState extends State<RoomPage> {
   final _text = TextEditingController();
   late final _room = _db.collection('rooms').doc(widget.id);
-  String _name = 'User';
+  String _name = 'User', _pic = '';
   String? _mine;
   bool _keep = false, _open = false;
   Map _admins = {};
@@ -185,7 +196,10 @@ class _RoomState extends State<RoomPage> {
     _open = _keptRoom == widget.id;
     _keptRoom = null;
     _db.collection('users').doc(_uid).get()
-        .then((d) => _name = '${d.data()?['name'] ?? 'User'}');
+        .then((d) {
+      _name = '${d.data()?['name'] ?? 'User'}';
+      _pic = '${d.data()?['avatarUrl'] ?? ''}';
+    });
   }
 
   @override
@@ -284,15 +298,16 @@ class _RoomState extends State<RoomPage> {
           mode: LaunchMode.externalApplication), child: const Text('WhatsApp')),
     ]));
 
-  Future<void> _giftSheet() async {
+  Future<void> _giftSheet([String? target, String? targetName]) async {
     final seats = await _room.collection('seats').get();
     final people = <String, String>{_uid: 'Me'};
     for (final d in seats.docs) {
       people.putIfAbsent('${d.data()['uid']}', () => '${d.data()['name']}');
     }
     if (widget.id != _uid) people.putIfAbsent(widget.id, () => 'Owner');
+    if (target != null) people[target] = targetName ?? 'User';
     if (!mounted) return;
-    var to = _uid;
+    var to = target ?? _uid;
     showModalBottomSheet(context: context, backgroundColor: C.bg2, isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(builder: (ctx, set) => SizedBox(
         height: MediaQuery.of(ctx).size.height * .6,
@@ -321,6 +336,30 @@ class _RoomState extends State<RoomPage> {
                     child: Text('💎 ${_k(s.data?.data()?['gems'] ?? 0)}')),
                 TextButton(onPressed: () { Navigator.pop(ctx); _recharge(); }, child: const Text('Recharge >')),
               ]))),
+        ]))));
+  }
+
+  Future<void> _profile(String uid, String name, [String? seat]) async {
+    final d = (await _db.collection('users').doc(uid).get()).data() ?? {};
+    if (!mounted) return;
+    final canManage = _boss && uid != _uid && uid != widget.id && (_owner || !_admins.containsKey(uid));
+    showModalBottomSheet(context: context, backgroundColor: C.bg2,
+      builder: (ctx) => SafeArea(child: Padding(padding: const EdgeInsets.all(18), child: Column(
+        mainAxisSize: MainAxisSize.min, children: [
+          CircleAvatar(radius: 46, backgroundImage: picOf('${d['avatarUrl'] ?? ''}')),
+          const SizedBox(height: 8),
+          Text('${d['name'] ?? name}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+          Text('ID: ${uid.substring(0, min(8, uid.length))}'),
+          const SizedBox(height: 10),
+          Wrap(spacing: 10, alignment: WrapAlignment.center, children: [
+            OutlinedButton(onPressed: () { Navigator.pop(ctx); _giftSheet(uid, name); }, child: const Text('🎁 Gift')),
+            if (seat != null && uid == _uid) OutlinedButton(onPressed: () {
+              Navigator.pop(ctx);
+              _room.collection('seats').doc(seat).delete();
+            }, child: const Text('Leave seat')),
+            if (canManage) OutlinedButton(onPressed: () { Navigator.pop(ctx); _manage(uid, name, seat); },
+                child: const Text('Manage')),
+          ]),
         ]))));
   }
 
@@ -484,12 +523,10 @@ class _RoomState extends State<RoomPage> {
         if (n == '0' && !_owner) return _say(context, 'Owner seat');
         final b = _db.batch();
         if (_mine != null) b.delete(seats.doc(_mine));
-        b.set(seats.doc(n), {'uid': _uid, 'name': _name});
+        b.set(seats.doc(n), {'uid': _uid, 'name': _name, 'pic': _pic});
         await b.commit();
-      } else if (who['uid'] == _uid) {
-        await seats.doc(n).delete();
-      } else if (_boss) {
-        _manage('${who['uid']}', '${who['name']}', n);
+      } else {
+        _profile('${who['uid']}', '${who['name']}', n);
       }
     } catch (e) {
       if (mounted) _say(context, 'Seat not available');
@@ -504,7 +541,9 @@ class _RoomState extends State<RoomPage> {
           color: const Color(0x995B1FB8),
           border: Border.all(color: const Color(0xFFFFD77A), width: 1.5),
           boxShadow: [BoxShadow(color: C.purple.withOpacity(.7), blurRadius: 12)]),
-        child: Icon(who != null ? Icons.person : n == '0' ? Icons.home : Icons.mic, size: size * .52)),
+        child: who != null && '${who['pic'] ?? ''}'.isNotEmpty
+            ? ClipOval(child: netImg('${who['pic']}', fit: BoxFit.cover, width: size, height: size))
+            : Icon(who != null ? Icons.person : n == '0' ? Icons.home : Icons.mic, size: size * .52)),
       Text('${who?['name'] ?? label}', maxLines: 1, overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 12)),
     ]));
@@ -608,9 +647,7 @@ class _RoomState extends State<RoomPage> {
             for (final d in s.data?.docs ?? [])
               Padding(padding: const EdgeInsets.only(bottom: 6),
                 child: GestureDetector(
-                  onTap: () {
-                    if (_boss) _manage('${d.data()['uid']}', '${d.data()['name']}');
-                  },
+                  onTap: () => _profile('${d.data()['uid']}', '${d.data()['name']}'),
                   child: Text('${d.data()['name']}: ${d.data()['text']}'))),
           ]))),
       Container(
@@ -621,7 +658,7 @@ class _RoomState extends State<RoomPage> {
           Expanded(child: TextField(controller: _text, maxLength: 500,
             decoration: const InputDecoration(hintText: 'Enter message', counterText: '', border: InputBorder.none))),
           IconButton(onPressed: _send, icon: const Icon(Icons.send, color: C.gold)),
-          IconButton(onPressed: _giftSheet, icon: const Text('🎁', style: TextStyle(fontSize: 26))),
+          IconButton(onPressed: () => _giftSheet(), icon: const Text('🎁', style: TextStyle(fontSize: 26))),
         ])),
     ]);
   }
