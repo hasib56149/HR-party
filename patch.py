@@ -35,3 +35,30 @@ for p in root.rglob('*.dart'):
         if 'netImg(' in t or 'dataUri(' in t:
             t = add_import(p, t)
         p.write_text(t)
+
+# daily bonus without Cloud Functions
+p = root / 'screens' / 'daily_bonus.dart'
+t = p.read_text()
+a = t.index('final r = await FirebaseFunctions')
+b = t.index('if (!mounted) return;', a)
+new = """const amounts = [100000, 100000, 0, 200000, 200000, 200000, 300000];
+      final coins = amounts[_day - 1];
+      final exp = _day == 7 ? 5000 : 0;
+      await FirebaseFirestore.instance.collection('users')
+          .doc(FirebaseAuth.instance.currentUser!.uid).update({
+        'coins': FieldValue.increment(coins),
+        'exp': FieldValue.increment(exp),
+        'dailyDay': _day,
+        'lastClaimDate': dhakaToday(),
+        'lastBonusAt': FieldValue.serverTimestamp(),
+      });
+      final parts = <String>[
+        if (coins > 0) '${_fmtN.format(coins)} coins',
+        if (exp > 0) '${_fmtN.format(exp)} EXP',
+        if (coins == 0 && exp == 0) 'today\\'s sign in',
+      ];
+      """
+t = t[:a] + new + t[b:]
+t = t.replace("import 'package:cloud_functions/cloud_functions.dart';",
+              "import 'package:cloud_firestore/cloud_firestore.dart';\nimport 'package:firebase_auth/firebase_auth.dart';")
+p.write_text(t)
