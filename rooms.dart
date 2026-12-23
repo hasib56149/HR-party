@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
@@ -66,6 +67,18 @@ Future<void> openMyRoom(BuildContext context) async {
     if (context.mounted) _say(context, 'Could not open room');
   }
 }
+
+const _gifts = [
+  ['🌹', 'Flower', 25000], ['👍', 'Like', 25000], ['🍪', 'Cookie', 2500],
+  ['💐', 'Rose', 10000], ['🎁', 'Box', 50000], ['🔑', 'Key', 250000],
+  ['🎂', 'Luxury Cake', 5500000], ['🎄', 'Wishing Tree', 2500000],
+  ['🕊️', 'Winter Dream', 25000000], ['🐉', 'Divine Dragon', 99999999],
+];
+const _rates = [100000, 1000000, 10000000, 100000000, 200000000];
+
+String _k(num v) => v >= 1000000
+    ? '${(v / 1000000).toStringAsFixed(v % 1000000 == 0 ? 0 : 2)}M'
+    : v >= 1000 ? '${(v / 1000).toStringAsFixed(v % 1000 == 0 ? 0 : 1)}K' : '$v';
 
 class CreateRoomPage extends StatefulWidget {
   const CreateRoomPage({super.key});
@@ -157,6 +170,8 @@ class _RoomState extends State<RoomPage> {
   String _name = 'User';
   String? _mine;
   bool _keep = false, _open = false;
+  Map _admins = {};
+  bool get _boss => _owner || _admins.containsKey(_uid);
   bool get _owner => widget.id == _uid;
 
   @override
@@ -212,6 +227,167 @@ class _RoomState extends State<RoomPage> {
           ]),
       ])));
 
+  Future<void> _sendGift(String to, String toName, List g) async {
+    final price = g[2] as int;
+    final users = _db.collection('users');
+    final gift = _db.collection('gifts').doc();
+    try {
+      final b = _db.batch();
+      b.set(gift, {'from': _uid, 'to': to, 'amount': price, 'at': FieldValue.serverTimestamp()});
+      if (to == _uid) {
+        b.update(users.doc(_uid), {
+          'coins': FieldValue.increment(-price), 'gems': FieldValue.increment(price), 'lastGift': gift.id});
+      } else {
+        b.update(users.doc(_uid), {'coins': FieldValue.increment(-price), 'lastGift': gift.id});
+        b.update(users.doc(to), {'gems': FieldValue.increment(price), 'lastGift': gift.id});
+      }
+      await b.commit();
+      await _room.collection('messages').add({'uid': _uid, 'name': _name,
+          'text': 'sent ${g[0]} ${g[1]} to $toName', 'at': FieldValue.serverTimestamp()});
+      if (!mounted) return;
+      final o = OverlayEntry(builder: (_) => IgnorePointer(child: Center(
+          child: TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: 1), duration: const Duration(milliseconds: 1600),
+              curve: Curves.elasticOut,
+              builder: (_, v, __) => Transform.scale(scale: v,
+                  child: Text('${g[0]}', style: const TextStyle(fontSize: 140, decoration: TextDecoration.none)))))));
+      Overlay.of(context).insert(o);
+      Future.delayed(const Duration(seconds: 3), o.remove);
+    } catch (e) {
+      if (mounted) _say(context, 'Not enough coins');
+    }
+  }
+
+  Future<void> _exchange(int d) async {
+    try {
+      await _db.collection('users').doc(_uid).update(
+          {'gems': FieldValue.increment(-d), 'coins': FieldValue.increment(d * 2 ~/ 5)});
+    } catch (e) {
+      if (mounted) _say(context, 'Not enough diamonds');
+    }
+  }
+
+  void _wallet() => showModalBottomSheet(context: context, backgroundColor: C.bg2,
+    builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
+      const ListTile(title: Text('💎 Exchange Diamond to Coin', style: TextStyle(color: C.gold))),
+      for (final d in _rates)
+        ListTile(title: Text('${_k(d)} 💎  =  ${_k(d * 2 ~/ 5)} 🪙'),
+            onTap: () { Navigator.pop(ctx); _exchange(d); }),
+    ])));
+
+  void _recharge() => showDialog(context: context, builder: (ctx) => AlertDialog(
+    backgroundColor: C.bg2, title: const Text('Recharge'),
+    content: const Text('Seller: HR Hasib'),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+      TextButton(onPressed: () => launchUrl(Uri.parse('https://wa.me/8801990440512'),
+          mode: LaunchMode.externalApplication), child: const Text('WhatsApp')),
+    ]));
+
+  Future<void> _giftSheet() async {
+    final seats = await _room.collection('seats').get();
+    final people = <String, String>{_uid: 'Me'};
+    for (final d in seats.docs) {
+      people.putIfAbsent('${d.data()['uid']}', () => '${d.data()['name']}');
+    }
+    if (widget.id != _uid) people.putIfAbsent(widget.id, () => 'Owner');
+    if (!mounted) return;
+    var to = _uid;
+    showModalBottomSheet(context: context, backgroundColor: C.bg2, isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, set) => SizedBox(
+        height: MediaQuery.of(ctx).size.height * .6,
+        child: Column(children: [
+          SizedBox(height: 56, child: ListView(scrollDirection: Axis.horizontal, children: [
+            for (final p in people.entries)
+              Padding(padding: const EdgeInsets.all(6), child: ChoiceChip(
+                  label: Text(p.value), selected: to == p.key, onSelected: (_) => set(() => to = p.key))),
+          ])),
+          Expanded(child: GridView.count(crossAxisCount: 4, childAspectRatio: .75, children: [
+            for (final g in _gifts)
+              InkWell(
+                onTap: () { Navigator.pop(ctx); _sendGift(to, people[to]!, g); },
+                child: Column(children: [
+                  Text('${g[0]}', style: const TextStyle(fontSize: 38)),
+                  Text('${g[1]}', maxLines: 1, style: const TextStyle(fontSize: 11)),
+                  Text('🪙 ${_k(g[2] as int)}', style: const TextStyle(fontSize: 11, color: C.gold)),
+                ])),
+          ])),
+          StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+            stream: _db.collection('users').doc(_uid).snapshots(),
+            builder: (_, s) => Padding(padding: const EdgeInsets.all(8), child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                Text('🪙 ${_k(s.data?.data()?['coins'] ?? 0)}'),
+                TextButton(onPressed: () { Navigator.pop(ctx); _wallet(); },
+                    child: Text('💎 ${_k(s.data?.data()?['gems'] ?? 0)}')),
+                TextButton(onPressed: () { Navigator.pop(ctx); _recharge(); }, child: const Text('Recharge >')),
+              ]))),
+        ]))));
+  }
+
+  void _ownerOnly() => _say(context, 'Owner only');
+
+  void _manage(String uid, String name, [String? seat]) {
+    if (uid == _uid || uid == widget.id || (!_owner && _admins.containsKey(uid))) return;
+    final isAdmin = _admins.containsKey(uid);
+    Widget item(BuildContext ctx, String t, Future<void> Function() f) => ListTile(
+        title: Center(child: Text(t)),
+        onTap: () async {
+          Navigator.pop(ctx);
+          try {
+            await f();
+          } catch (e) {
+            if (mounted) _say(context, 'Not allowed');
+          }
+        });
+    showModalBottomSheet(context: context, backgroundColor: C.bg2,
+      builder: (ctx) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(title: Center(child: Text(name, style: const TextStyle(color: C.gold)))),
+        if (seat != null) item(ctx, 'Remove from seat', () => _room.collection('seats').doc(seat).delete()),
+        item(ctx, 'Kick from room', () async {
+          await _room.collection('kicked').doc(uid).set({'name': name, 'at': FieldValue.serverTimestamp()});
+          final q = await _room.collection('seats').where('uid', isEqualTo: uid).get();
+          for (final d in q.docs) {
+            await d.reference.delete();
+          }
+        }),
+        if (_owner) item(ctx, isAdmin ? 'Remove admin' : 'Make admin', () async {
+          if (!isAdmin && _admins.length >= 10) return _say(context, 'Admin limit is 10');
+          await _room.update({'admins.$uid': isAdmin ? FieldValue.delete() : name});
+        }),
+      ])));
+  }
+
+  void _list(String title, Stream<List<MapEntry<String, String>>> stream, String button,
+          bool allowed, Future<void> Function(String) remove) =>
+      Navigator.push(context, MaterialPageRoute(builder: (_) => Scaffold(
+        appBar: AppBar(title: Text(title), backgroundColor: C.bg1),
+        body: RoomBg(child: StreamBuilder<List<MapEntry<String, String>>>(
+          stream: stream,
+          builder: (context, s) => ListView(children: [
+            for (final e in s.data ?? <MapEntry<String, String>>[])
+              Card(color: C.bg2, child: ListTile(
+                title: Text(e.value),
+                subtitle: Text('ID: ${e.key.substring(0, min(8, e.key.length))}'),
+                trailing: allowed
+                    ? TextButton(onPressed: () => remove(e.key), child: Text(button))
+                    : null)),
+          ]))))));
+
+  Future<void> _clearChat() async {
+    final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      backgroundColor: C.bg2, content: const Text('Clear all messages?'), actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+        TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Clear')),
+      ]));
+    if (ok != true) return;
+    final q = await _room.collection('messages').limit(400).get();
+    final b = _db.batch();
+    for (final d in q.docs) {
+      b.delete(d.reference);
+    }
+    await b.commit();
+  }
+
   Widget _row(String t, String v, VoidCallback f, {Widget? extra}) => InkWell(
     onTap: f,
     child: Container(
@@ -235,10 +411,12 @@ class _RoomState extends State<RoomPage> {
         final theme = (r['theme'] ?? 0) as int;
         Widget edit(String t, String k) => _row(t,
             k == 'pass' && '${r[k] ?? ''}'.isNotEmpty ? '••••' : '${r[k] ?? ''}', () async {
+              if (!_owner && (k == 'name' || k == 'pass')) return _ownerOnly();
               final v = await _ask(context, t, '${r[k] ?? ''}');
               if (v != null && (k != 'name' || v.isNotEmpty)) await _room.update({k: v});
             });
         Widget soon(String t, String v) => _row(t, v, () => _say(context, 'Coming soon'));
+        final admins = Map<String, dynamic>.from(r['admins'] ?? {});
         return RoomBg(theme: theme, child: SafeArea(child: Column(children: [
           Row(children: [
             const BackButton(),
@@ -255,6 +433,7 @@ class _RoomState extends State<RoomPage> {
             child: ClipRRect(borderRadius: BorderRadius.circular(24),
               child: Material(color: Colors.transparent, child: ListView(padding: EdgeInsets.zero, children: [
                 _row('Room Cover', '', () async {
+                  if (!_owner) return _ownerOnly();
                   final c = await _pickCover();
                   if (c != null) await _room.update({'cover': c});
                 }, extra: ClipRRect(borderRadius: BorderRadius.circular(14),
@@ -274,7 +453,11 @@ class _RoomState extends State<RoomPage> {
                 soon('Room skin', ''),
                 soon('Mic style', ''),
                 soon('Super mic', 'off'),
-                soon('Room admin', '0/10'),
+                _row('Room admin', '${admins.length}/10', () => _list(
+                    'Room admin',
+                    _room.snapshots().map((d) => Map<String, dynamic>.from(d.data()?['admins'] ?? {})
+                        .entries.map((e) => MapEntry(e.key, '${e.value}')).toList()),
+                    'Remove', _owner, (u) => _room.update({'admins.$u': FieldValue.delete()}))),
                 soon('Room Mode', 'Chat'),
                 _row('Number of Mic Seats', '${r['seats'] ?? 8}', () async {
                   final v = int.tryParse(
@@ -284,7 +467,12 @@ class _RoomState extends State<RoomPage> {
                 soon('Mic mode', 'Free'),
                 soon('Public Chat', 'Everyone'),
                 soon('Ban Public Chat', ''),
-                soon('Kick History', ''),
+                _row('Kick History', '', () => _list(
+                    'Kick History',
+                    _room.collection('kicked').snapshots().map((q) =>
+                        q.docs.map((d) => MapEntry(d.id, '${d.data()['name']}')).toList()),
+                    'Unkick', true, (u) => _room.collection('kicked').doc(u).delete())),
+                _row('Clear Chat', '', _clearChat),
               ]))))),
         ])));
       }))));
@@ -298,8 +486,10 @@ class _RoomState extends State<RoomPage> {
         if (_mine != null) b.delete(seats.doc(_mine));
         b.set(seats.doc(n), {'uid': _uid, 'name': _name});
         await b.commit();
-      } else if (who['uid'] == _uid || _owner) {
+      } else if (who['uid'] == _uid) {
         await seats.doc(n).delete();
+      } else if (_boss) {
+        _manage('${who['uid']}', '${who['name']}', n);
       }
     } catch (e) {
       if (mounted) _say(context, 'Seat not available');
@@ -335,6 +525,7 @@ class _RoomState extends State<RoomPage> {
       builder: (context, s) {
         final r = s.data?.data() ?? {};
         final pass = '${r['pass'] ?? ''}';
+        _admins = Map.from(r['admins'] ?? {});
         Widget body;
         if (!s.hasData) {
           body = const Center(child: CircularProgressIndicator());
@@ -349,7 +540,14 @@ class _RoomState extends State<RoomPage> {
             }
           }));
         } else {
-          body = _body(r);
+          body = StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+            stream: _room.collection('kicked').doc(_uid).snapshots(),
+            builder: (context, k) => k.data?.exists == true
+                ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    const Text('You were removed from this room'),
+                    TextButton(onPressed: () => Navigator.pop(context), child: const Text('Back')),
+                  ]))
+                : _body(r));
         }
         return RoomBg(theme: (r['theme'] ?? 0) as int, child: SafeArea(child: body));
       }),
@@ -372,7 +570,7 @@ class _RoomState extends State<RoomPage> {
               Text('ID: ${r['roomId'] ?? ''}', style: const TextStyle(fontSize: 12)),
             ])),
           ]))),
-        if (_owner) IconButton(icon: const Icon(Icons.settings), onPressed: _settings),
+        if (_boss) IconButton(icon: const Icon(Icons.settings), onPressed: _settings),
         IconButton(icon: const Icon(Icons.reply), onPressed: () => Share.share(
             'HR PARTY room: ${r['name']} (ID: ${r['roomId']})\n'
             'https://hasib56149.github.io/hr-party-link/?room=${r['roomId']}')),
@@ -409,7 +607,11 @@ class _RoomState extends State<RoomPage> {
           children: [
             for (final d in s.data?.docs ?? [])
               Padding(padding: const EdgeInsets.only(bottom: 6),
-                child: Text('${d.data()['name']}: ${d.data()['text']}')),
+                child: GestureDetector(
+                  onTap: () {
+                    if (_boss) _manage('${d.data()['uid']}', '${d.data()['name']}');
+                  },
+                  child: Text('${d.data()['name']}: ${d.data()['text']}'))),
           ]))),
       Container(
         margin: const EdgeInsets.all(8), padding: const EdgeInsets.only(left: 16),
@@ -419,6 +621,7 @@ class _RoomState extends State<RoomPage> {
           Expanded(child: TextField(controller: _text, maxLength: 500,
             decoration: const InputDecoration(hintText: 'Enter message', counterText: '', border: InputBorder.none))),
           IconButton(onPressed: _send, icon: const Icon(Icons.send, color: C.gold)),
+          IconButton(onPressed: _giftSheet, icon: const Text('🎁', style: TextStyle(fontSize: 26))),
         ])),
     ]);
   }
