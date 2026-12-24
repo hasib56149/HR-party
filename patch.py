@@ -62,3 +62,20 @@ t = t[:a] + new + t[b:]
 t = t.replace("import 'package:cloud_functions/cloud_functions.dart';",
               "import 'package:cloud_firestore/cloud_firestore.dart';\nimport 'package:firebase_auth/firebase_auth.dart';")
 p.write_text(t)
+
+# wallet: remove big coin picture, exchange diamonds without Cloud Functions (40%)
+p = root / 'screens' / 'wallet_page.dart'
+t = p.read_text()
+def rep(a, b):
+    global t
+    assert a in t, a
+    t = t.replace(a, b, 1)
+rep(": Image.asset('assets/daily/coin.png', width: 170, height: 170, fit: BoxFit.contain)),",
+    ": const SizedBox.shrink()),")
+rep("await FirebaseFunctions.instance.httpsCallable('exchangeDiamonds').call({'diamonds': diamonds});",
+    """await FirebaseFirestore.instance.collection('users').doc(FirebaseAuth.instance.currentUser!.uid)
+          .update({'gems': FieldValue.increment(-diamonds), 'coins': FieldValue.increment(coins)});""")
+rep("diamonds * 33 ~/ 100", "diamonds * 40 ~/ 100")
+rep("100 Diamonds for 33 Coins", "100 Diamonds for 40 Coins")
+rep("100000000, 1000000000]) _exRow", "100000000, 200000000]) _exRow")
+p.write_text(t)
