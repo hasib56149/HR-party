@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -268,6 +269,13 @@ class _ResultState extends State<Result> {
   }
 }
 
+Widget animEmoji(String e, double size) {
+  final code = e.runes.map((r) => r.toRadixString(16)).join('_');
+  return Image.network('https://fonts.gstatic.com/s/e/notoemoji/latest/$code/512.gif',
+      width: size, height: size, gaplessPlayback: true,
+      errorBuilder: (_, __, ___) => Text(e, style: TextStyle(fontSize: size * .8)));
+}
+
 class RoomBg extends StatelessWidget {
   final Widget child;
   final int theme;
@@ -415,6 +423,8 @@ class _RoomState extends State<RoomPage> {
   String? _mine;
   bool _keep = false, _open = false;
   Map _admins = {};
+  final Map<String, List<String>> _fx = {};
+  StreamSubscription? _fxSub;
   int? _launched;
   bool get _boss => _owner || _admins.containsKey(_uid);
   bool get _owner => widget.id == _uid;
@@ -429,6 +439,21 @@ class _RoomState extends State<RoomPage> {
     }
     _open = _keptRoom == widget.id;
     _keptRoom = null;
+    _fxSub = _room.collection('messages').orderBy('at', descending: true).limit(1)
+        .snapshots().listen((q) {
+      if (q.docs.isEmpty || !mounted) return;
+      final d = q.docs.first;
+      final m = d.data();
+      final at = m['at'];
+      final fresh = at is! Timestamp || DateTime.now().difference(at.toDate()).inSeconds < 8;
+      if (m['emo'] != true || !fresh || _fx['${m['uid']}']?[0] == d.id) return;
+      setState(() => _fx['${m['uid']}'] = [d.id, '${m['text']}']);
+      Future.delayed(const Duration(seconds: 4), () {
+        if (mounted && _fx['${m['uid']}']?[0] == d.id) {
+          setState(() => _fx.remove('${m['uid']}'));
+        }
+      });
+    }, onError: (_) {});
     _db.collection('users').doc(_uid).get()
         .then((d) {
       _name = '${d.data()?['name'] ?? 'User'}';
@@ -439,6 +464,7 @@ class _RoomState extends State<RoomPage> {
   @override
   void dispose() {
     if (!_keep && _mine != null) _room.collection('seats').doc(_mine).delete();
+    _fxSub?.cancel();
     _text.dispose();
     super.dispose();
   }
@@ -878,6 +904,7 @@ class _RoomState extends State<RoomPage> {
   Widget _seat(String n, dynamic who, String label, [double size = 58]) => GestureDetector(
     onTap: () => _tapSeat(n, who),
     child: Column(mainAxisSize: MainAxisSize.min, children: [
+      Stack(clipBehavior: Clip.none, alignment: Alignment.center, children: [
       Container(width: size, height: size,
         decoration: BoxDecoration(shape: BoxShape.circle,
           color: const Color(0x995B1FB8),
@@ -886,9 +913,51 @@ class _RoomState extends State<RoomPage> {
         child: who != null && '${who['pic'] ?? ''}'.isNotEmpty
             ? ClipOval(child: netImg('${who['pic']}', fit: BoxFit.cover, width: size, height: size))
             : Icon(who != null ? Icons.person : n == '0' ? Icons.home : Icons.mic, size: size * .52)),
+        if (who != null && _fx['${who['uid']}'] != null) _bounce(_fx['${who['uid']}']!, size),
+      ]),
       Text('${who?['name'] ?? label}', maxLines: 1, overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 12)),
     ]));
+
+  Widget _bounce(List<String> fx, double size) => TweenAnimationBuilder<double>(
+    key: ValueKey(fx[0]),
+    tween: Tween(begin: 0, end: 1), duration: const Duration(seconds: 4),
+    builder: (_, v, __) => Transform.translate(
+      offset: Offset(sin(v * 40) * 2, -sin(v * pi * 8).abs() * 8),
+      child: Transform.scale(
+        scale: Curves.elasticOut.transform((v * 4).clamp(0.0, 1.0)),
+        child: OverflowBox(maxWidth: size * 2, maxHeight: size * 1.4, child: Center(
+          child: fx[1].length > 4
+              ? Text(fx[1], maxLines: 1, style: const TextStyle(fontSize: 13,
+                  fontWeight: FontWeight.w900, color: C.gold, backgroundColor: Color(0xEE6A1FD0)))
+              : animEmoji(fx[1], size * 1.15))))));
+
+  void _emojis() => showModalBottomSheet(context: context, backgroundColor: C.bg2,
+    builder: (ctx) {
+      Widget item(String e, {bool sticker = false}) => InkWell(
+        onTap: () {
+          Navigator.pop(ctx);
+          _room.collection('messages').add({'uid': _uid, 'name': _name, 'text': e,
+              'emo': true, 'at': FieldValue.serverTimestamp()});
+        },
+        child: Center(child: sticker
+            ? Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(color: C.purple, borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: C.gold)),
+                child: Text(e, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)))
+            : animEmoji(e, 42)));
+      return SafeArea(child: SizedBox(height: 330, child: ListView(padding: const EdgeInsets.all(10), children: [
+        GridView.count(crossAxisCount: 4, childAspectRatio: 1.9, shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(), children: [
+            for (final e in ['Welcome', 'Follow me', 'Thanks', 'Gift to me']) item(e, sticker: true),
+          ]),
+        GridView.count(crossAxisCount: 5, shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(), children: [
+            for (final e in ('🙂 😄 😳 😘 😗 😎 😭 😍 😊 🤣 😮 🤪 😐 😴 😇 😤 🙁 🥺 🤮 😠 🤬 '
+                '❤️ 💔 🎂 🎁 🔥 👑 🌸 💪 👏').split(' ')) item(e),
+          ]),
+      ])));
+    });
 
   void _send() {
     final t = _text.text.trim();
@@ -991,7 +1060,12 @@ class _RoomState extends State<RoomPage> {
               Padding(padding: const EdgeInsets.only(bottom: 6),
                 child: GestureDetector(
                   onTap: () => _profile('${d.data()['uid']}', '${d.data()['name']}'),
-                  child: Text('${d.data()['name']}: ${d.data()['text']}'))),
+                  child: d.data()['emo'] == true && '${d.data()['text']}'.length <= 4
+                    ? Row(children: [
+                        Text('${d.data()['name']}: '),
+                        animEmoji('${d.data()['text']}', 56),
+                      ])
+                    : Text('${d.data()['name']}: ${d.data()['text']}'))),
           ]))),
         _rocketButton(),
       ])),
@@ -1002,6 +1076,7 @@ class _RoomState extends State<RoomPage> {
         child: Row(children: [
           Expanded(child: TextField(controller: _text, maxLength: 500,
             decoration: const InputDecoration(hintText: 'Enter message', counterText: '', border: InputBorder.none))),
+          IconButton(onPressed: _emojis, icon: const Text('😊', style: TextStyle(fontSize: 24))),
           IconButton(onPressed: _send, icon: const Icon(Icons.send, color: C.gold)),
           IconButton(onPressed: () => _giftSheet(), icon: const Text('🎁', style: TextStyle(fontSize: 26))),
         ])),
