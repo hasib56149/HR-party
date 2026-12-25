@@ -359,23 +359,28 @@ class _TreasureState extends State<Treasure> {
   }
 
   Future<void> _start() async {
+    _tick = Timer.periodic(const Duration(milliseconds: 120), (_) => _step());
     try {
       final p = _db.collection('ping').doc(_uid);
       final t0 = DateTime.now().millisecondsSinceEpoch;
-      await p.set({'t': FieldValue.serverTimestamp()});
-      final d = await p.get(const GetOptions(source: Source.server));
+      await p.set({'t': FieldValue.serverTimestamp()}).timeout(const Duration(seconds: 5));
+      final d = await p.get(const GetOptions(source: Source.server)).timeout(const Duration(seconds: 5));
       final t1 = DateTime.now().millisecondsSinceEpoch;
       _offset = (d.data()!['t'] as Timestamp).millisecondsSinceEpoch - (t0 + t1) ~/ 2;
+    } catch (_) {
+      _problem = 'Clock sync failed (ping rules)';
+    }
+    if (!mounted) return;
+    _ready = true;
+    try {
       await _claimOld();
     } catch (_) {}
-    _ready = true;
-    _tick = Timer.periodic(const Duration(milliseconds: 120), (_) => _step());
   }
 
   /// pays any earlier round that was not collected yet
   Future<void> _claimOld() async {
     final q = await _db.collection('bets').where('uid', isEqualTo: _uid).get();
-    for (final d in q.docs) {
+    for (final d in q.docs.where((d) => d.data()['claimed'] != true).take(5)) {
       final r = d.data()['round'] as int;
       if (d.data()['claimed'] != true && r < _now ~/ 40000) await _settle(r);
     }
@@ -816,6 +821,10 @@ class Voice {
   static String? room;
   static bool seated = false, micOn = false, speakerOn = true;
   static final problem = ValueNotifier<String>('');
+  static final stage = ValueNotifier<int>(0);
+  static final cams = <int>{};
+  static bool camOn = false;
+  static void _redraw() => stage.value++;
   static Future<void> _queue = Future.value();
 
   /// runs voice actions one after another
@@ -839,8 +848,24 @@ class Voice {
         problem.value = state == ConnectionStateType.connectionStateFailed
             ? 'Voice failed: ${reason.name}' : '';
       },
+      onRemoteVideoStateChanged: (connection, uid, state, reason, elapsed) {
+        if (state == RemoteVideoState.remoteVideoStateDecoding) {
+          cams.add(uid);
+          _redraw();
+        } else if (state == RemoteVideoState.remoteVideoStateStopped ||
+            state == RemoteVideoState.remoteVideoStateFailed) {
+          cams.remove(uid);
+          _redraw();
+        }
+      },
+      onUserOffline: (connection, uid, reason) {
+        cams.remove(uid);
+        _redraw();
+      },
     ));
     await e.enableAudio();
+    await e.enableVideo();
+    await e.enableLocalVideo(false);
     await e.setDefaultAudioRouteToSpeakerphone(true);
     return _e = e;
   }
@@ -855,9 +880,12 @@ class Voice {
     _run(() async {
       final e = await _engine();
       if (old != null) await e.leaveChannel();
+      cams.clear();
+      _redraw();
       await e.joinChannel(token: '', channelId: id, uid: 0, options: const ChannelMediaOptions(
           clientRoleType: ClientRoleType.clientRoleAudience,
-          autoSubscribeAudio: true, publishMicrophoneTrack: false));
+          autoSubscribeAudio: true, autoSubscribeVideo: true,
+          publishMicrophoneTrack: false, publishCameraTrack: false));
       await e.muteAllRemoteAudioStreams(false);
     });
   }
@@ -865,8 +893,8 @@ class Voice {
   static void _apply() => _run(() async {
     final e = await _engine();
     await e.updateChannelMediaOptions(ChannelMediaOptions(
-        clientRoleType: seated ? ClientRoleType.clientRoleBroadcaster : ClientRoleType.clientRoleAudience,
-        publishMicrophoneTrack: seated && micOn));
+        clientRoleType: seated || camOn ? ClientRoleType.clientRoleBroadcaster : ClientRoleType.clientRoleAudience,
+        publishMicrophoneTrack: seated && micOn, publishCameraTrack: camOn));
     if (seated) await e.muteLocalAudioStream(!micOn);
   });
 
@@ -884,6 +912,58 @@ class Voice {
     return true;
   }
 
+  static Future<bool> toggleCamera() async {
+    if (!camOn && !(await Permission.camera.request()).isGranted) return false;
+    camOn = !camOn;
+    final on = camOn;
+    _run(() async {
+      final e = await _engine();
+      await e.enableLocalVideo(on);
+      if (on) {
+        await e.startPreview();
+      } else {
+        await e.stopPreview();
+      }
+    });
+    _apply();
+    _redraw();
+    return true;
+  }
+
+  static void flip() => _run(() async => (await _engine()).switchCamera());
+
+  static void stopCamera() {
+    if (camOn) toggleCamera();
+  }
+
+  static Widget videos(double height) {
+    final e = _e;
+    if (e == null) return SizedBox(height: height);
+    final views = <Widget>[
+      if (camOn) Stack(fit: StackFit.expand, children: [
+        AgoraVideoView(key: const ValueKey(0),
+            controller: VideoViewController(rtcEngine: e, canvas: const VideoCanvas(uid: 0))),
+        Positioned(right: 2, top: 2, child: Row(children: [
+          IconButton(onPressed: flip, icon: const Icon(Icons.cameraswitch, color: Colors.white)),
+          IconButton(onPressed: stopCamera, icon: const Icon(Icons.videocam_off, color: Colors.redAccent)),
+        ])),
+      ]),
+      for (final uid in cams.take(8)) AgoraVideoView(key: ValueKey(uid),
+          controller: VideoViewController.remote(rtcEngine: e, canvas: VideoCanvas(uid: uid),
+              connection: RtcConnection(channelId: room))),
+    ];
+    final n = views.length;
+    final cols = n <= 2 ? 1 : n <= 4 ? 2 : 3;
+    final rows = (n / cols).ceil();
+    return SizedBox(height: height, child: Column(children: [
+      for (var r = 0; r < rows; r++)
+        Expanded(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (var i = r * cols; i < min(n, (r + 1) * cols); i++)
+            Expanded(child: Padding(padding: const EdgeInsets.all(1), child: views[i])),
+        ])),
+    ]));
+  }
+
   static void toggleSpeaker() {
     speakerOn = !speakerOn;
     _run(() async => (await _engine()).muteAllRemoteAudioStreams(!speakerOn));
@@ -891,11 +971,23 @@ class Voice {
 
   static void leave() {
     if (room == null) return;
+    stopCamera();
     room = null;
     seated = false;
     micOn = false;
+    cams.clear();
     _run(() async => _e?.leaveChannel());
   }
+}
+
+/// time left before the next rocket round opens
+Duration rocketWait(Map<String, dynamic> d) {
+  final total = ((d['total'] ?? 0) as num).toInt();
+  final at = total == 135000000 ? d['r1'] : total == 270000000 ? d['r2'] : null;
+  if (at is! Timestamp) return Duration.zero;
+  final open = at.toDate().add(Duration(minutes: total == 135000000 ? 30 : 120));
+  final left = open.difference(DateTime.now());
+  return left.isNegative ? Duration.zero : left;
 }
 
 class RoomBg extends StatelessWidget {
@@ -1122,6 +1214,7 @@ class _RoomState extends State<RoomPage> {
     final nav = Navigator.of(context, rootNavigator: true);
     final overlay = Overlay.of(context, rootOverlay: true);
     final id = widget.id;
+    Voice.stopCamera();
     _keep = true;
     _keptRoom = id;
     _keptSeat = _mine;
@@ -1231,8 +1324,17 @@ class _RoomState extends State<RoomPage> {
     try {
       final b = _db.batch();
       b.set(gift, {'from': _uid, 'to': to, 'amount': price, 'room': widget.id, 'at': FieldValue.serverTimestamp()});
-      b.set(_room.collection('rocket').doc(dhakaToday()),
-          {'total': FieldValue.increment(price), 'last': gift.id}, SetOptions(merge: true));
+      final rocket = _room.collection('rocket').doc(dhakaToday());
+      final rd = (await rocket.get(const GetOptions(source: Source.server))).data() ?? {};
+      final old = ((rd['total'] ?? 0) as num).toInt();
+      if (old < 405000000 && rocketWait(rd) == Duration.zero) {
+        final next = (old ~/ 135000000 + 1) * 135000000;
+        final total = min(old + price, next);
+        b.set(rocket, {'total': total, 'last': gift.id,
+          if (total == 135000000) 'r1': FieldValue.serverTimestamp(),
+          if (total == 270000000) 'r2': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      }
       if (to == _uid) {
         b.update(users.doc(_uid), {
           'coins': FieldValue.increment(-price), 'gems': FieldValue.increment(price), 'lastGift': gift.id});
@@ -1253,7 +1355,7 @@ class _RoomState extends State<RoomPage> {
       Overlay.of(context).insert(o);
       Future.delayed(const Duration(seconds: 3), o.remove);
     } catch (e) {
-      if (mounted) _say(context, 'Not enough coins');
+      if (mounted) _say(context, 'Gift failed: check coins and try again');
     }
   }
 
@@ -1450,7 +1552,10 @@ class _RoomState extends State<RoomPage> {
               return Stack(children: [
                 Positioned.fill(child: Image.memory(_panel, fit: BoxFit.fill, gaplessPlayback: true)),
                 at(20, 88, 132, 172, GestureDetector(onTap: () => Navigator.pop(ctx))),
-                at(235, 196, 630, 238, label(n >= 15 ? 'All 3 rounds done' : 'Total 3 Rounds • Round ${n ~/ 5 + 1}',
+                at(235, 196, 630, 238, label(n >= 15 ? 'All 3 rounds done'
+                        : rocketWait(s.data?.data() ?? {}) > Duration.zero
+                            ? 'Round ${n ~/ 5 + 1} opens in ${rocketWait(s.data?.data() ?? {}).toString().split('.').first}'
+                            : 'Total 3 Rounds • Round ${n ~/ 5 + 1}',
                     30, const Color(0xFF2A0865))),
                 at(348, 262, 722, 308, label('Level ${sel + 1}', 40, const Color(0xFFFFCB2B), Colors.black)),
                 at(300, 322, 770, 362, label('${names[sel]} Rocket - Selected', 30, const Color(0xFF9A6A10))),
@@ -1818,6 +1923,16 @@ class _RoomState extends State<RoomPage> {
             child: Container(alignment: Alignment.center,
                 decoration: const BoxDecoration(shape: BoxShape.circle, color: Color(0xFFB3261E)),
                 child: Icon(Icons.volume_off, color: Colors.white, size: 46 * k))),
+        Positioned(left: 430 * k, top: 14 * k, width: 76 * k, height: 76 * k,
+            child: ValueListenableBuilder<int>(valueListenable: Voice.stage, builder: (_, __, ___) =>
+              GestureDetector(onTap: () async {
+                final ok = await Voice.toggleCamera();
+                if (!ok && mounted) _say(context, 'Allow camera permission');
+              }, child: Container(alignment: Alignment.center,
+                decoration: BoxDecoration(shape: BoxShape.circle,
+                    color: Voice.camOn ? const Color(0xFF18A558) : const Color(0xCC4A148C),
+                    border: Border.all(color: const Color(0x99D9B8FF))),
+                child: Icon(Icons.videocam, color: Colors.white, size: 44 * k))))),
         for (final e in <MapEntry<double, VoidCallback>>[
           MapEntry(66, () => setState(Voice.toggleSpeaker)),
           MapEntry(172, () async {
@@ -1902,6 +2017,10 @@ class _RoomState extends State<RoomPage> {
             child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
               stream: _room.collection('rocket').doc(dhakaToday()).snapshots(),
               builder: (_, t) => Text('🏆 ${_k(t.data?.data()?['total'] ?? 0)}')))),
+          ValueListenableBuilder<int>(valueListenable: Voice.stage, builder: (context, _, __) =>
+            Voice.camOn || Voice.cams.isNotEmpty
+              ? Voice.videos(MediaQuery.of(context).size.height * .44)
+              : Column(children: [
           SizedBox(height: 92, child: Stack(children: [
             Center(child: _seat('0', m['0'], 'Owner', 68)),
             Positioned(right: 22, top: 6, child: GestureDetector(onTap: _soon,
@@ -1912,6 +2031,7 @@ class _RoomState extends State<RoomPage> {
             child: GridView.count(shrinkWrap: true, padding: EdgeInsets.zero,
               crossAxisCount: small ? 5 : 4, childAspectRatio: small ? .84 : 1.04,
               children: [for (var i = 1; i <= count; i++) _seat('$i', m['$i'], '$i', small ? 44 : 56)])),
+          ])),
           Expanded(child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Expanded(child: Padding(padding: const EdgeInsets.only(left: 8), child: Column(
               crossAxisAlignment: CrossAxisAlignment.start, children: [
