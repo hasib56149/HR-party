@@ -79,3 +79,24 @@ rep("diamonds * 33 ~/ 100", "diamonds * 40 ~/ 100")
 rep("100 Diamonds for 33 Coins", "100 Diamonds for 40 Coins")
 rep("100000000, 1000000000]) _exRow", "100000000, 200000000]) _exRow")
 p.write_text(t)
+
+# new frames: My Items and the admin's Give Frame button
+for name in ('me_tab.dart', 'store_page.dart'):
+    p = root / 'screens' / name
+    t = p.read_text()
+    assert 'const MyItemsPage()' in t, name
+    p.write_text(add_import(p, t.replace('const MyItemsPage()', 'const FramesPage()')))
+p = root / 'screens' / 'seller_panel.dart'
+t = p.read_text()
+mark = "GoldButton(text: 'Send Coins', onTap: _send, loading: _busy, icon: Icons.bolt),"
+if mark in t:
+    t = t.replace(mark, mark + "\n        TextButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const GiveFramePage())), child: const Text('Give Frame')),")
+    p.write_text(add_import(p, t))
+
+# voice chat packages
+p = pathlib.Path('hr_party/pubspec.yaml')
+t = p.read_text()
+if 'agora_rtc_engine' not in t:
+    t, n = re.subn(r"\n(  url_launcher:[^\n]*)", "\n\\1\n  agora_rtc_engine: ^6.6.4\n  permission_handler: ^12.0.1", t, count=1)
+    assert n == 1, 'pubspec patch failed'
+    p.write_text(t)

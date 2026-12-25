@@ -8,6 +8,8 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:agora_rtc_engine/agora_rtc_engine.dart';
+import 'package:permission_handler/permission_handler.dart';
 import '../format.dart';
 import '../theme.dart';
 import '../widgets.dart';
@@ -809,6 +811,93 @@ class _GiveState extends State<GiveFramePage> {
   );
 }
 
+class Voice {
+  static RtcEngine? _e;
+  static String? room;
+  static bool seated = false, micOn = false, speakerOn = true;
+  static final problem = ValueNotifier<String>('');
+  static Future<void> _queue = Future.value();
+
+  /// runs voice actions one after another
+  static Future<void> _run(Future<void> Function() job) =>
+      _queue = _queue.then((_) => job()).catchError((e) {
+        problem.value = 'Voice error: $e';
+      });
+
+  static Future<RtcEngine> _engine() async {
+    if (_e != null) return _e!;
+    var id = 'ba1a9764887d4002b9cc58bc6d7f4e9f';
+    try {
+      final d = await _db.collection('config').doc('voice').get();
+      id = '${d.data()?['appId'] ?? id}'.trim();
+    } catch (_) {}
+    final e = createAgoraRtcEngine();
+    await e.initialize(RtcEngineContext(
+        appId: id, channelProfile: ChannelProfileType.channelProfileLiveBroadcasting));
+    e.registerEventHandler(RtcEngineEventHandler(
+      onConnectionStateChanged: (connection, state, reason) {
+        problem.value = state == ConnectionStateType.connectionStateFailed
+            ? 'Voice failed: ${reason.name}' : '';
+      },
+    ));
+    await e.enableAudio();
+    await e.setDefaultAudioRouteToSpeakerphone(true);
+    return _e = e;
+  }
+
+  static void join(String id) {
+    if (room == id) return;
+    final old = room;
+    room = id;
+    seated = false;
+    micOn = false;
+    speakerOn = true;
+    _run(() async {
+      final e = await _engine();
+      if (old != null) await e.leaveChannel();
+      await e.joinChannel(token: '', channelId: id, uid: 0, options: const ChannelMediaOptions(
+          clientRoleType: ClientRoleType.clientRoleAudience,
+          autoSubscribeAudio: true, publishMicrophoneTrack: false));
+      await e.muteAllRemoteAudioStreams(false);
+    });
+  }
+
+  static void _apply() => _run(() async {
+    final e = await _engine();
+    await e.updateChannelMediaOptions(ChannelMediaOptions(
+        clientRoleType: seated ? ClientRoleType.clientRoleBroadcaster : ClientRoleType.clientRoleAudience,
+        publishMicrophoneTrack: seated && micOn));
+    if (seated) await e.muteLocalAudioStream(!micOn);
+  });
+
+  static void seat(bool sitting) {
+    if (sitting == seated) return;
+    seated = sitting;
+    micOn = false;
+    _apply();
+  }
+
+  static Future<bool> toggleMic() async {
+    if (!micOn && !(await Permission.microphone.request()).isGranted) return false;
+    micOn = !micOn;
+    _apply();
+    return true;
+  }
+
+  static void toggleSpeaker() {
+    speakerOn = !speakerOn;
+    _run(() async => (await _engine()).muteAllRemoteAudioStreams(!speakerOn));
+  }
+
+  static void leave() {
+    if (room == null) return;
+    room = null;
+    seated = false;
+    micOn = false;
+    _run(() async => _e?.leaveChannel());
+  }
+}
+
 class RoomBg extends StatelessWidget {
   final Widget child;
   final int theme;
@@ -1021,6 +1110,7 @@ class _RoomState extends State<RoomPage> {
 
   @override
   void dispose() {
+    if (!_keep) Voice.leave();
     if (!_keep && _mine != null) _room.collection('seats').doc(_mine).delete();
     _fxSub?.cancel();
     _bagSub?.cancel();
@@ -1677,7 +1767,7 @@ class _RoomState extends State<RoomPage> {
         } else {
           body = StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
             stream: _room.collection('kicked').doc(_uid).snapshots(),
-            builder: (context, k) => k.data?.exists == true
+            builder: (context, k) => k.data?.exists == true && (() { Voice.leave(); return true; })()
                 ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
                     const Text('You were removed from this room'),
                     TextButton(onPressed: () => Navigator.pop(context), child: const Text('Back')),
@@ -1720,8 +1810,23 @@ class _RoomState extends State<RoomPage> {
         Positioned.fill(child: Image.memory(_barImg, fit: BoxFit.fill, gaplessPlayback: true)),
         if (!seated) Positioned(left: 134 * k, top: 14 * k, width: 76 * k, height: 76 * k,
             child: const DecoratedBox(decoration: BoxDecoration(shape: BoxShape.circle, color: Color(0xAA1B0648)))),
+        if (seated && Voice.micOn) Positioned(left: 134 * k, top: 14 * k, width: 76 * k, height: 76 * k,
+            child: Container(alignment: Alignment.center,
+                decoration: const BoxDecoration(shape: BoxShape.circle, color: Color(0xFF18A558)),
+                child: Icon(Icons.mic, color: Colors.white, size: 46 * k))),
+        if (!Voice.speakerOn) Positioned(left: 28 * k, top: 14 * k, width: 76 * k, height: 76 * k,
+            child: Container(alignment: Alignment.center,
+                decoration: const BoxDecoration(shape: BoxShape.circle, color: Color(0xFFB3261E)),
+                child: Icon(Icons.volume_off, color: Colors.white, size: 46 * k))),
         for (final e in <MapEntry<double, VoidCallback>>[
-          MapEntry(66, _soon), MapEntry(172, () => seated ? _soon() : _say(context, 'Take a seat first')),
+          MapEntry(66, () => setState(Voice.toggleSpeaker)),
+          MapEntry(172, () async {
+            if (!seated) return _say(context, 'Take a seat first');
+            final ok = await Voice.toggleMic();
+            if (!mounted) return;
+            if (!ok) return _say(context, 'Allow microphone permission');
+            setState(() {});
+          }),
           MapEntry(278, () => setState(() => _typing = true)), MapEntry(384, _emojis),
           MapEntry(552, _soon), MapEntry(659, _menu), MapEntry(783, () => _giftSheet()),
         ])
@@ -1766,7 +1871,12 @@ class _RoomState extends State<RoomPage> {
         final m = {for (final d in s.data?.docs ?? []) d.id: d.data()};
         final my = m.entries.where((e) => e.value['uid'] == _uid);
         if (s.hasData) _mine = my.isEmpty ? null : my.first.key;
+        Voice.join(widget.id);
+        if (s.hasData) Voice.seat(_mine != null);
         return Column(children: [
+          ValueListenableBuilder<String>(valueListenable: Voice.problem,
+              builder: (_, p, __) => p.isEmpty ? const SizedBox.shrink()
+                  : Text(p, style: const TextStyle(color: Colors.redAccent, fontSize: 12))),
           Padding(padding: const EdgeInsets.fromLTRB(8, 6, 8, 0), child: Row(children: [
             Expanded(child: Align(alignment: Alignment.centerLeft, child: Container(
               padding: const EdgeInsets.fromLTRB(4, 4, 14, 4),
