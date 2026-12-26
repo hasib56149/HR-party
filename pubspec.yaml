@@ -22,6 +22,7 @@ dependencies:
   file_picker: 10.3.8
   youtube_player_iframe: ^5.1.2
   webview_flutter: ^4.7.0
+  audioplayers: ^6.1.0
 flutter:
   uses-material-design: true
   assets:
@@ -36,3 +37,4 @@ flutter:
     - assets/cp/
     - assets/rel/
     - assets/store/
+    - assets/ludo/
