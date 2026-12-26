@@ -1895,19 +1895,36 @@ class _RoomState extends State<RoomPage> {
     onTap: () => _tapSeat(n, who),
     child: Column(mainAxisSize: MainAxisSize.min, children: [
       Stack(clipBehavior: Clip.none, alignment: Alignment.center, children: [
+      // নিয়ন সিট: বাইরে গোলাপি আভা, উজ্জ্বল রিং, ভেতরে বেগুনি গ্রেডিয়েন্ট
       Container(width: size, height: size,
+        padding: const EdgeInsets.all(3.5),
         decoration: BoxDecoration(shape: BoxShape.circle,
-          color: const Color(0x995B1FB8),
-          border: Border.all(color: const Color(0xFFFFD77A), width: 1.5),
-          boxShadow: [BoxShadow(color: C.purple.withOpacity(.7), blurRadius: 12)]),
-        child: who != null && '${who['pic'] ?? ''}'.isNotEmpty
-            ? ClipOval(child: netImg('${who['pic']}', fit: BoxFit.cover, width: size, height: size))
-            : Icon(who != null ? Icons.person : n == '0' ? Icons.home : Icons.mic, size: size * .52)),
+          gradient: const RadialGradient(
+              colors: [Color(0xFF7A12C9), Color(0xFFC21FD0), Color(0xFFFF4FD8)],
+              stops: [.55, .86, 1]),
+          border: Border.all(color: const Color(0xFFFF6FE0), width: 2),
+          boxShadow: const [
+            BoxShadow(color: Color(0xE6FF2FC8), blurRadius: 10, spreadRadius: 1),
+            BoxShadow(color: Color(0x80FF2F8E), blurRadius: 20, spreadRadius: 2),
+          ]),
+        child: Container(
+          alignment: Alignment.center,
+          decoration: BoxDecoration(shape: BoxShape.circle,
+            gradient: const RadialGradient(center: Alignment(0, .35),
+                colors: [Color(0xFF8E1BD6), Color(0xFF4B0A9A), Color(0xFF35067A)]),
+            border: Border.all(color: const Color(0xCCFF9BEA), width: 1.2)),
+          child: who != null && '${who['pic'] ?? ''}'.isNotEmpty
+              ? ClipOval(child: netImg('${who['pic']}', fit: BoxFit.cover, width: size, height: size))
+              : Icon(who != null ? Icons.person : n == '0' ? Icons.home : Icons.mic,
+                  size: size * .56, color: const Color(0xFFFFE3FA),
+                  shadows: const [Shadow(color: Color(0xFFFF4FD8), blurRadius: 8)]))),
         if (who != null) frameOver('${who['frame'] ?? ''}', size),
         if (who != null && _fx['${who['uid']}'] != null) _bounce(_fx['${who['uid']}']!, size),
       ]),
+      const SizedBox(height: 7),
       Text('${who?['name'] ?? label}', maxLines: 1, overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 12)),
+          style: const TextStyle(fontSize: 12, color: Colors.white,
+              shadows: [Shadow(color: Colors.black54, blurRadius: 4)])),
     ]));
 
   Widget _bounce(List<String> fx, double size) => TweenAnimationBuilder<double>(
@@ -2090,7 +2107,6 @@ class _RoomState extends State<RoomPage> {
   Widget _body(Map<String, dynamic> r) {
     final count = (r['seats'] ?? 8) as int;
     final cover = '${r['cover'] ?? ''}';
-    final small = count > 12;
     Widget box(Widget child) => Container(
         margin: const EdgeInsets.only(bottom: 6), padding: const EdgeInsets.all(10), width: double.infinity,
         decoration: BoxDecoration(color: const Color(0x99200650), borderRadius: BorderRadius.circular(14)),
@@ -2144,16 +2160,21 @@ class _RoomState extends State<RoomPage> {
             Voice.camOn || Voice.cams.isNotEmpty
               ? Voice.videos(MediaQuery.of(context).size.height * .44)
               : Column(children: [
-          SizedBox(height: 92, child: Stack(children: [
+          SizedBox(height: 100, child: Stack(children: [
             Center(child: _seat('0', m['0'], 'Owner', 68)),
             Positioned(right: 22, top: 6, child: GestureDetector(onTap: _soon,
                 child: Image.memory(_petImg, height: 80))),
           ])),
-          ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * .28),
-            child: GridView.count(shrinkWrap: true, padding: EdgeInsets.zero,
-              crossAxisCount: small ? 5 : 4, childAspectRatio: small ? .84 : 1.04,
-              children: [for (var i = 1; i <= count; i++) _seat('$i', m['$i'], '$i', small ? 44 : 56)])),
+          // প্রতি সারিতে ৪টি সিট; ১৬টির বেশি হলে স্ক্রল হবে
+          LayoutBuilder(builder: (context, c) {
+            final cell = c.maxWidth / 4;
+            final seatSize = (cell * .64).clamp(44.0, 64.0);
+            return ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * (_typing ? .2 : .48)),
+              child: GridView.count(shrinkWrap: true, padding: const EdgeInsets.only(top: 6),
+                crossAxisCount: 4, childAspectRatio: cell / (seatSize + 34),
+                children: [for (var i = 1; i <= count; i++) _seat('$i', m['$i'], '$i', seatSize)]));
+          }),
           ])),
           Expanded(child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Expanded(child: Padding(padding: const EdgeInsets.only(left: 8), child: Column(
