@@ -824,13 +824,14 @@ class Voice {
   static final stage = ValueNotifier<int>(0);
   static final cams = <int>{};
   static bool camOn = false;
+  static String step = '';
   static void _redraw() => stage.value++;
   static Future<void> _queue = Future.value();
 
   /// runs voice actions one after another
   static Future<void> _run(Future<void> Function() job) =>
       _queue = _queue.then((_) => job()).catchError((e) {
-        problem.value = 'Voice error: $e';
+        problem.value = 'Voice error [$step]: $e';
       });
 
   static Future<RtcEngine> _engine() async {
@@ -840,6 +841,7 @@ class Voice {
       final d = await _db.collection('config').doc('voice').get();
       id = '${d.data()?['appId'] ?? id}'.trim();
     } catch (_) {}
+    step = 'init';
     final e = createAgoraRtcEngine();
     await e.initialize(RtcEngineContext(
         appId: id, channelProfile: ChannelProfileType.channelProfileLiveBroadcasting));
@@ -863,9 +865,13 @@ class Voice {
         _redraw();
       },
     ));
+    step = 'audio';
     await e.enableAudio();
+    step = 'video';
     await e.enableVideo();
+    step = 'videoOff';
     await e.enableLocalVideo(false);
+    step = 'speakerRoute';
     await e.setDefaultAudioRouteToSpeakerphone(true);
     return _e = e;
   }
@@ -879,22 +885,28 @@ class Voice {
     speakerOn = true;
     _run(() async {
       final e = await _engine();
+      step = 'leave';
       if (old != null) await e.leaveChannel();
       cams.clear();
       _redraw();
+      step = 'join';
       await e.joinChannel(token: '', channelId: id, uid: 0, options: const ChannelMediaOptions(
           clientRoleType: ClientRoleType.clientRoleAudience,
           autoSubscribeAudio: true, autoSubscribeVideo: true,
           publishMicrophoneTrack: false, publishCameraTrack: false));
-      await e.muteAllRemoteAudioStreams(false);
+      try {
+        await e.muteAllRemoteAudioStreams(false);
+      } catch (_) {}
     });
   }
 
   static void _apply() => _run(() async {
     final e = await _engine();
+    step = 'update';
     await e.updateChannelMediaOptions(ChannelMediaOptions(
         clientRoleType: seated || camOn ? ClientRoleType.clientRoleBroadcaster : ClientRoleType.clientRoleAudience,
         publishMicrophoneTrack: seated && micOn, publishCameraTrack: camOn));
+    step = 'mic';
     if (seated) await e.muteLocalAudioStream(!micOn);
   });
 
@@ -918,6 +930,7 @@ class Voice {
     final on = camOn;
     _run(() async {
       final e = await _engine();
+      step = 'camera';
       await e.enableLocalVideo(on);
       if (on) {
         await e.startPreview();
