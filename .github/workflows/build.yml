@@ -29,6 +29,27 @@ jobs:
           mkdir -p hr_party/assets/ludo
           cp dice.mp3 home.mp3 move.mp3 hr_party/assets/ludo/
       - run: python3 patch.py
+      - name: Maven mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/mirror.gradle <<'EOT'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def fix = { r ->
+            if (r instanceof MavenArtifactRepository && r.url.toString().contains('repo.maven.apache.org')) r.url = mirror
+          }
+          beforeSettings { s ->
+            s.pluginManagement.repositories {
+              maven { url = mirror }
+              google()
+              gradlePluginPortal()
+            }
+            s.dependencyResolutionManagement.repositories.configureEach(fix)
+          }
+          allprojects {
+            buildscript.repositories.configureEach(fix)
+            repositories.configureEach(fix)
+          }
+          EOT
       - working-directory: hr_party
         run: |
           flutter create --org com.hrparty --project-name app --platforms=android .
