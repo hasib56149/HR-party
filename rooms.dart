@@ -1672,7 +1672,7 @@ class _RoomState extends State<RoomPage> {
                     30, const Color(0xFF2A0865))),
                 at(348, 262, 722, 308, label('Level ${sel + 1}', 40, const Color(0xFFFFCB2B), Colors.black)),
                 at(300, 322, 770, 362, label('${names[sel]} Rocket - Selected', 30, const Color(0xFF9A6A10))),
-                at(280, 385, 810, 990, Image.memory(_rk[sel], fit: BoxFit.contain, gaplessPlayback: true)),
+                at(280, 385, 810, 990, Hover(amp: 11 * k, child: Image.memory(_rk[sel], fit: BoxFit.contain, gaplessPlayback: true))),
                 at(270, 1000, 830, 1070, Column(children: [
                   LinearProgressIndicator(minHeight: 14 * k, color: C.gold,
                       value: (inRound / _goal[sel]).clamp(0.0, 1.0).toDouble()),
@@ -1716,7 +1716,7 @@ class _RoomState extends State<RoomPage> {
       }
       return GestureDetector(onTap: _rocketPage, child: SizedBox(width: 62, child: Column(
         mainAxisSize: MainAxisSize.min, children: [
-          Image.memory(_rk[n % 5], width: 50),
+          Hover(amp: 2.5, child: Image.memory(_rk[n % 5], width: 50, gaplessPlayback: true)),
           LinearProgressIndicator(value: r[1].toDouble(), color: C.gold),
           Text('${(r[1] * 100).floor()}%', style: const TextStyle(fontSize: 11)),
         ])));
@@ -2218,4 +2218,36 @@ class _RoomState extends State<RoomPage> {
         ]);
       });
   }
+}
+
+/// রকেটের কাঁপুনি: ধীরে ওপর-নিচ দোলে, সাথে দ্রুত হালকা কম্পন
+class Hover extends StatefulWidget {
+  const Hover({super.key, required this.child, required this.amp});
+  final Widget child;
+  final double amp;
+  @override
+  State<Hover> createState() => _HoverState();
+}
+
+class _HoverState extends State<Hover> with SingleTickerProviderStateMixin {
+  late final AnimationController _c =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 1200))..repeat();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+      animation: _c,
+      child: RepaintBoundary(child: widget.child),
+      builder: (_, child) {
+        final t = _c.value * 2 * pi;
+        return Transform.translate(
+            offset: Offset(sin(t * 7) * widget.amp * .12,
+                sin(t) * widget.amp * .75 + sin(t * 9) * widget.amp * .25),
+            child: child);
+      });
 }
