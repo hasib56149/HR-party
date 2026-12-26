@@ -13,6 +13,8 @@ import 'package:permission_handler/permission_handler.dart';
 import '../format.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'music.dart';
+import 'ludo.dart';
 
 final _db = FirebaseFirestore.instance;
 String get _uid => FirebaseAuth.instance.currentUser!.uid;
@@ -905,13 +907,22 @@ class Voice {
   static final stage = ValueNotifier<int>(0);
   static final cams = <int>{};
   static bool camOn = false;
+  static bool dj = false; // this phone is sharing a music file
+  static void setDj(bool on) {
+    if (dj == on) return;
+    dj = on;
+    _apply();
+  }
+
+  static void engineJob(Future<void> Function(RtcEngine e) job) => _run(() async => job(await _engine()));
+  static String step = '';
   static void _redraw() => stage.value++;
   static Future<void> _queue = Future.value();
 
   /// runs voice actions one after another
   static Future<void> _run(Future<void> Function() job) =>
       _queue = _queue.then((_) => job()).catchError((e) {
-        problem.value = 'Voice error: $e';
+        problem.value = 'Voice error [$step]: $e';
       });
 
   static Future<RtcEngine> _engine() async {
@@ -921,10 +932,12 @@ class Voice {
       final d = await _db.collection('config').doc('voice').get();
       id = '${d.data()?['appId'] ?? id}'.trim();
     } catch (_) {}
+    step = 'init';
     final e = createAgoraRtcEngine();
     await e.initialize(RtcEngineContext(
         appId: id, channelProfile: ChannelProfileType.channelProfileLiveBroadcasting));
     e.registerEventHandler(RtcEngineEventHandler(
+      onAudioMixingStateChanged: (state, reason) => RoomMusic.mixing(state, reason),
       onConnectionStateChanged: (connection, state, reason) {
         problem.value = state == ConnectionStateType.connectionStateFailed
             ? 'Voice failed: ${reason.name}' : '';
@@ -944,15 +957,20 @@ class Voice {
         _redraw();
       },
     ));
+    step = 'audio';
     await e.enableAudio();
+    step = 'video';
     await e.enableVideo();
+    step = 'videoOff';
     await e.enableLocalVideo(false);
+    step = 'speakerRoute';
     await e.setDefaultAudioRouteToSpeakerphone(true);
     return _e = e;
   }
 
   static void join(String id) {
     if (room == id) return;
+    RoomMusic.leave();
     final old = room;
     room = id;
     seated = false;
@@ -960,23 +978,35 @@ class Voice {
     speakerOn = true;
     _run(() async {
       final e = await _engine();
+      step = 'leave';
       if (old != null) await e.leaveChannel();
       cams.clear();
       _redraw();
+      step = 'join';
       await e.joinChannel(token: '', channelId: id, uid: 0, options: const ChannelMediaOptions(
           clientRoleType: ClientRoleType.clientRoleAudience,
           autoSubscribeAudio: true, autoSubscribeVideo: true,
           publishMicrophoneTrack: false, publishCameraTrack: false));
-      await e.muteAllRemoteAudioStreams(false);
+      try {
+        await e.muteAllRemoteAudioStreams(false);
+      } catch (_) {}
     });
   }
 
   static void _apply() => _run(() async {
     final e = await _engine();
+    step = 'update';
     await e.updateChannelMediaOptions(ChannelMediaOptions(
-        clientRoleType: seated || camOn ? ClientRoleType.clientRoleBroadcaster : ClientRoleType.clientRoleAudience,
-        publishMicrophoneTrack: seated && micOn, publishCameraTrack: camOn));
-    if (seated) await e.muteLocalAudioStream(!micOn);
+        clientRoleType: seated || camOn || dj ? ClientRoleType.clientRoleBroadcaster : ClientRoleType.clientRoleAudience,
+        publishMicrophoneTrack: (seated && micOn) || dj, publishCameraTrack: camOn));
+    step = 'mic';
+    // while sharing music the stream stays on; a closed mic is only silenced
+    await e.adjustRecordingSignalVolume(dj && !(seated && micOn) ? 0 : 100);
+    if (dj) {
+      await e.muteLocalAudioStream(false);
+    } else if (seated) {
+      await e.muteLocalAudioStream(!micOn);
+    }
   });
 
   static void seat(bool sitting) {
@@ -999,6 +1029,7 @@ class Voice {
     final on = camOn;
     _run(() async {
       final e = await _engine();
+      step = 'camera';
       await e.enableLocalVideo(on);
       if (on) {
         await e.startPreview();
@@ -1052,6 +1083,7 @@ class Voice {
 
   static void leave() {
     if (room == null) return;
+    RoomMusic.leave();
     stopCamera();
     room = null;
     seated = false;
@@ -1641,7 +1673,7 @@ class _RoomState extends State<RoomPage> {
                     30, const Color(0xFF2A0865))),
                 at(348, 262, 722, 308, label('Level ${sel + 1}', 40, const Color(0xFFFFCB2B), Colors.black)),
                 at(300, 322, 770, 362, label('${names[sel]} Rocket - Selected', 30, const Color(0xFF9A6A10))),
-                at(280, 385, 810, 990, Image.memory(_rk[sel], fit: BoxFit.contain, gaplessPlayback: true)),
+                at(280, 385, 810, 990, Hover(amp: 11 * k, child: Image.memory(_rk[sel], fit: BoxFit.contain, gaplessPlayback: true))),
                 at(270, 1000, 830, 1070, Column(children: [
                   LinearProgressIndicator(minHeight: 14 * k, color: C.gold,
                       value: (inRound / _goal[sel]).clamp(0.0, 1.0).toDouble()),
@@ -1685,7 +1717,7 @@ class _RoomState extends State<RoomPage> {
       }
       return GestureDetector(onTap: _rocketPage, child: SizedBox(width: 62, child: Column(
         mainAxisSize: MainAxisSize.min, children: [
-          Image.memory(_rk[n % 5], width: 50),
+          Hover(amp: 2.5, child: Image.memory(_rk[n % 5], width: 50, gaplessPlayback: true)),
           LinearProgressIndicator(value: r[1].toDouble(), color: C.gold),
           Text('${(r[1] * 100).floor()}%', style: const TextStyle(fontSize: 11)),
         ])));
@@ -1864,19 +1896,36 @@ class _RoomState extends State<RoomPage> {
     onTap: () => _tapSeat(n, who),
     child: Column(mainAxisSize: MainAxisSize.min, children: [
       Stack(clipBehavior: Clip.none, alignment: Alignment.center, children: [
+      // নিয়ন সিট: বাইরে গোলাপি আভা, উজ্জ্বল রিং, ভেতরে বেগুনি গ্রেডিয়েন্ট
       Container(width: size, height: size,
+        padding: const EdgeInsets.all(3.5),
         decoration: BoxDecoration(shape: BoxShape.circle,
-          color: const Color(0x995B1FB8),
-          border: Border.all(color: const Color(0xFFFFD77A), width: 1.5),
-          boxShadow: [BoxShadow(color: C.purple.withOpacity(.7), blurRadius: 12)]),
-        child: who != null && '${who['pic'] ?? ''}'.isNotEmpty
-            ? ClipOval(child: netImg('${who['pic']}', fit: BoxFit.cover, width: size, height: size))
-            : Icon(who != null ? Icons.person : n == '0' ? Icons.home : Icons.mic, size: size * .52)),
+          gradient: const RadialGradient(
+              colors: [Color(0xFF7A12C9), Color(0xFFC21FD0), Color(0xFFFF4FD8)],
+              stops: [.55, .86, 1]),
+          border: Border.all(color: const Color(0xFFFF6FE0), width: 2),
+          boxShadow: const [
+            BoxShadow(color: Color(0xE6FF2FC8), blurRadius: 10, spreadRadius: 1),
+            BoxShadow(color: Color(0x80FF2F8E), blurRadius: 20, spreadRadius: 2),
+          ]),
+        child: Container(
+          alignment: Alignment.center,
+          decoration: BoxDecoration(shape: BoxShape.circle,
+            gradient: const RadialGradient(center: Alignment(0, .35),
+                colors: [Color(0xFF8E1BD6), Color(0xFF4B0A9A), Color(0xFF35067A)]),
+            border: Border.all(color: const Color(0xCCFF9BEA), width: 1.2)),
+          child: who != null && '${who['pic'] ?? ''}'.isNotEmpty
+              ? ClipOval(child: netImg('${who['pic']}', fit: BoxFit.cover, width: size, height: size))
+              : Icon(who != null ? Icons.person : n == '0' ? Icons.home : Icons.mic,
+                  size: size * .56, color: const Color(0xFFFFE3FA),
+                  shadows: const [Shadow(color: Color(0xFFFF4FD8), blurRadius: 8)]))),
         if (who != null) frameOver('${who['frame'] ?? ''}', size),
         if (who != null && _fx['${who['uid']}'] != null) _bounce(_fx['${who['uid']}']!, size),
       ]),
+      const SizedBox(height: 7),
       Text('${who?['name'] ?? label}', maxLines: 1, overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 12)),
+          style: const TextStyle(fontSize: 12, color: Colors.white,
+              shadows: [Shadow(color: Colors.black54, blurRadius: 4)])),
     ]));
 
   Widget _bounce(List<String> fx, double size) => TweenAnimationBuilder<double>(
@@ -1977,9 +2026,13 @@ class _RoomState extends State<RoomPage> {
         Positioned.fill(child: GestureDetector(behavior: HitTestBehavior.opaque, onTapUp: (t) {
           final x = t.localPosition.dx * 848 / c.maxWidth, y = t.localPosition.dy * 960 / c.maxHeight;
           Navigator.pop(ctx);
-          if (y < 210 && x < 180) {
+          if (y > 430 && y < 615 && x < 180) {
+            _boss ? openLudo(context, _room) : _say(context, 'Only owner or admin');
+          } else if (y < 210 && x < 180) {
             showModalBottomSheet(context: context, isScrollControlled: true,
                 backgroundColor: const Color(0xF21B0648), builder: (_) => const Treasure());
+          } else if (y > 645 && y < 790 && x > 510 && x < 665) {
+            _boss ? openMusic(context) : _say(context, 'Only owner or admin');
           } else if (y > 790 && x < 185) {
             _boss ? _clearChat() : _say(context, 'Only owner or admin');
           } else if (y > 790 && x < 350) {
@@ -2057,7 +2110,6 @@ class _RoomState extends State<RoomPage> {
   Widget _body(Map<String, dynamic> r) {
     final count = (r['seats'] ?? 8) as int;
     final cover = '${r['cover'] ?? ''}';
-    final small = count > 12;
     Widget box(Widget child) => Container(
         margin: const EdgeInsets.only(bottom: 6), padding: const EdgeInsets.all(10), width: double.infinity,
         decoration: BoxDecoration(color: const Color(0x99200650), borderRadius: BorderRadius.circular(14)),
@@ -2069,8 +2121,16 @@ class _RoomState extends State<RoomPage> {
         final my = m.entries.where((e) => e.value['uid'] == _uid);
         if (s.hasData) _mine = my.isEmpty ? null : my.first.key;
         Voice.join(widget.id);
+        RoomMusic.watch(context, widget.id);
         if (s.hasData) Voice.seat(_mine != null);
         return Column(children: [
+          ValueListenableBuilder<int>(valueListenable: RoomMusic.changed,
+              builder: (_, __, ___) => PopScope(
+                  canPop: !RoomMusic.active,
+                  onPopInvokedWithResult: (didPop, _) {
+                    if (!didPop) _minimize(cover);
+                  },
+                  child: const SizedBox.shrink())),
           ValueListenableBuilder<String>(valueListenable: Voice.problem,
               builder: (_, p, __) => p.isEmpty ? const SizedBox.shrink()
                   : Text(p, style: const TextStyle(color: Colors.redAccent, fontSize: 12))),
@@ -2100,20 +2160,37 @@ class _RoomState extends State<RoomPage> {
               stream: _room.collection('rocket').doc(dhakaToday()).snapshots(),
               builder: (_, t) => Text('🏆 ${_k(t.data?.data()?['total'] ?? 0)}')))),
           ValueListenableBuilder<int>(valueListenable: Voice.stage, builder: (context, _, __) =>
-            Voice.camOn || Voice.cams.isNotEmpty
+            StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+              stream: _room.collection('game').doc('ludo').snapshots(),
+              builder: (context, g) => g.data?.data()?['on'] == true
+              ? Column(mainAxisSize: MainAxisSize.min, children: [
+                  SizedBox(height: 82, child: ListView(scrollDirection: Axis.horizontal, children: [
+                    _seat('0', m['0'], 'Owner', 46),
+                    for (var i = 1; i <= count; i++)
+                      Padding(padding: const EdgeInsets.only(left: 8), child: _seat('$i', m['$i'], '$i', 46)),
+                  ])),
+                  if (!_typing) LudoArea(room: _room, data: g.data!.data()!, boss: _boss,
+                      uid: _uid, name: _name, pic: _pic),
+                ])
+              : Voice.camOn || Voice.cams.isNotEmpty
               ? Voice.videos(MediaQuery.of(context).size.height * .44)
               : Column(children: [
-          SizedBox(height: 92, child: Stack(children: [
+          SizedBox(height: 100, child: Stack(children: [
             Center(child: _seat('0', m['0'], 'Owner', 68)),
             Positioned(right: 22, top: 6, child: GestureDetector(onTap: _soon,
                 child: Image.memory(_petImg, height: 80))),
           ])),
-          ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * .28),
-            child: GridView.count(shrinkWrap: true, padding: EdgeInsets.zero,
-              crossAxisCount: small ? 5 : 4, childAspectRatio: small ? .84 : 1.04,
-              children: [for (var i = 1; i <= count; i++) _seat('$i', m['$i'], '$i', small ? 44 : 56)])),
-          ])),
+          // প্রতি সারিতে ৪টি সিট; ১৬টির বেশি হলে স্ক্রল হবে
+          LayoutBuilder(builder: (context, c) {
+            final cell = c.maxWidth / 4;
+            final seatSize = (cell * .64).clamp(44.0, 64.0);
+            return ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * (_typing ? .2 : .48)),
+              child: GridView.count(shrinkWrap: true, padding: const EdgeInsets.only(top: 6),
+                crossAxisCount: 4, childAspectRatio: cell / (seatSize + 34),
+                children: [for (var i = 1; i <= count; i++) _seat('$i', m['$i'], '$i', seatSize)]));
+          }),
+          ]))),
           Expanded(child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Expanded(child: Padding(padding: const EdgeInsets.only(left: 8), child: Column(
               crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -2156,4 +2233,36 @@ class _RoomState extends State<RoomPage> {
         ]);
       });
   }
+}
+
+/// রকেটের কাঁপুনি: ধীরে ওপর-নিচ দোলে, সাথে দ্রুত হালকা কম্পন
+class Hover extends StatefulWidget {
+  const Hover({super.key, required this.child, required this.amp});
+  final Widget child;
+  final double amp;
+  @override
+  State<Hover> createState() => _HoverState();
+}
+
+class _HoverState extends State<Hover> with SingleTickerProviderStateMixin {
+  late final AnimationController _c =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 1200))..repeat();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+      animation: _c,
+      child: RepaintBoundary(child: widget.child),
+      builder: (_, child) {
+        final t = _c.value * 2 * pi;
+        return Transform.translate(
+            offset: Offset(sin(t * 7) * widget.amp * .12,
+                sin(t) * widget.amp * .75 + sin(t * 9) * widget.amp * .25),
+            child: child);
+      });
 }
