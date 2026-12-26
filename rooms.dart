@@ -13,6 +13,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../format.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'music.dart';
 
 final _db = FirebaseFirestore.instance;
 String get _uid => FirebaseAuth.instance.currentUser!.uid;
@@ -343,6 +344,7 @@ class _TreasureState extends State<Treasure> {
   String _problem = '';
   int _lastTry = 0;
   final Map<int, int> _results = {};
+  final Set<int> _done = {}, _inFlight = {}; // _done = coin paid (or nothing to pay)
 
   int get _now => DateTime.now().millisecondsSinceEpoch + _offset;
   int get _phase => _now % 40000;
@@ -372,6 +374,7 @@ class _TreasureState extends State<Treasure> {
     }
     if (!mounted) return;
     _ready = true;
+    _loadResults();
     try {
       await _claimOld();
     } catch (_) {}
@@ -380,10 +383,27 @@ class _TreasureState extends State<Treasure> {
   /// pays any earlier round that was not collected yet
   Future<void> _claimOld() async {
     final q = await _db.collection('bets').where('uid', isEqualTo: _uid).get();
-    for (final d in q.docs.where((d) => d.data()['claimed'] != true).take(5)) {
-      final r = d.data()['round'] as int;
-      if (d.data()['claimed'] != true && r < _now ~/ 40000) await _settle(r);
+    final pending = q.docs
+        .where((d) => d.data()['claimed'] != true)
+        .map((d) => d.data()['round'] as int)
+        .where((r) => r < _now ~/ 40000)
+        .toList()
+      ..sort((a, b) => b.compareTo(a)); // newest first
+    for (final r in pending.take(30)) {
+      await _settle(r);
     }
+  }
+
+  /// fills the bottom "Result" row with the latest finished rounds
+  Future<void> _loadResults() async {
+    final now = _now ~/ 40000;
+    await Future.wait([
+      for (var r = now - 1; r >= now - 12; r--)
+        _db.collection('rounds').doc('$r').get().then<void>((d) {
+          final res = d.data()?['result'];
+          if (res is int) _results[r] = res;
+        }).catchError((_) {}),
+    ]);
   }
 
   void _step() {
@@ -391,7 +411,7 @@ class _TreasureState extends State<Treasure> {
     final r = _now ~/ 40000;
     if (r != _round) {
       final old = _round;
-      if (old != 0 && !_results.containsKey(old)) _settle(old);
+      if (_ready && old != 0 && !_done.contains(old)) _settle(old);
       _round = r;
       _stake = List.filled(8, 0);
       _betSub?.cancel();
@@ -399,7 +419,7 @@ class _TreasureState extends State<Treasure> {
         if (d.exists) _stake = List<int>.from(d.data()!['stake']);
       }, onError: (_) {});
     }
-    if (_phase > 30800 && !_results.containsKey(r) && !_trying && _now - _lastTry > 1500) {
+    if (_ready && _phase > 30800 && !_done.contains(r) && !_trying && _now - _lastTry > 1500) {
       _lastTry = _now;
       _settle(r);
     }
@@ -407,6 +427,7 @@ class _TreasureState extends State<Treasure> {
   }
 
   Future<void> _settle(int r) async {
+    if (_done.contains(r) || !_inFlight.add(r)) return;
     _trying = true;
     try {
       final ref = _db.collection('rounds').doc('$r');
@@ -432,23 +453,30 @@ class _TreasureState extends State<Treasure> {
       _results[r] = res;
       final bet = _db.collection('bets').doc('${r}_$_uid');
       final b = await bet.get();
-      if (!b.exists || b.data()!['claimed'] == true) return;
+      if (!b.exists || b.data()!['claimed'] == true) {
+        _done.add(r);
+        return;
+      }
       final win = (b.data()!['stake'][res] as int) * _thMult[res];
       final batch = _db.batch();
       batch.update(bet, {'claimed': true});
       batch.update(_db.collection('users').doc(_uid),
           {'coins': FieldValue.increment(win), 'lastWin': bet.id});
       await batch.commit();
+      _done.add(r);
       _won += win;
-      if (win >= 10000000) {
-        await _db.collection('wins').doc(bet.id).set(
-            {'uid': _uid, 'name': _name, 'amount': win, 'at': FieldValue.serverTimestamp()});
+      if (win >= _bigWin) {
+        try {
+          await _db.collection('wins').doc(bet.id).set(
+              {'uid': _uid, 'name': _name, 'amount': win, 'at': FieldValue.serverTimestamp()});
+        } catch (_) {} // the coins are already paid, only the pop up is missed
       }
       if (win > 0 && mounted && r == _round) _say(context, '🎉 Congrats, you won ${_k(win)}');
     } catch (e) {
       _problem = e is FirebaseException ? 'Error: ${e.code}' : 'Error';
     } finally {
-      _trying = false;
+      _inFlight.remove(r);
+      _trying = _inFlight.isNotEmpty;
     }
   }
 
@@ -489,6 +517,9 @@ class _TreasureState extends State<Treasure> {
     Widget cell(int flex, Widget child) => Expanded(flex: flex, child: Container(
         height: 96, alignment: Alignment.center,
         decoration: BoxDecoration(border: Border.all(color: const Color(0x88FFC21A))), child: child));
+    final mine = _claimOld()
+        .catchError((_) {})
+        .then((_) => _db.collection('bets').where('uid', isEqualTo: _uid).get());
     Navigator.push(context, MaterialPageRoute(builder: (ctx) => Scaffold(
       backgroundColor: const Color(0xFF1B0648),
       body: SafeArea(child: Column(children: [
@@ -507,7 +538,7 @@ class _TreasureState extends State<Treasure> {
                 child: Text(e.key, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)))),
         ]),
         Expanded(child: FutureBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          future: _db.collection('bets').where('uid', isEqualTo: _uid).get(),
+          future: mine,
           builder: (_, s) {
             if (!s.hasData) return const Center(child: CircularProgressIndicator());
             final docs = s.data!.docs.where((d) => day(d['round'] as int) == today).toList()
@@ -626,6 +657,57 @@ class _TreasureState extends State<Treasure> {
         ])),
     ])));
   }
+}
+
+const _bigWin = 10000000; // 10M
+StreamSubscription? _winSub;
+final Set<String> _seenWins = {};
+final List<Map<String, dynamic>> _winQueue = [];
+bool _winShowing = false;
+
+/// pops up "Win (ID) xxx coin" on every user's screen for wins of 10M or more
+void watchWins(BuildContext context) {
+  if (_winSub != null) return;
+  final overlay = Overlay.of(context, rootOverlay: true);
+  _winSub = _db.collection('wins').orderBy('at', descending: true).limit(5).snapshots().listen((q) {
+    for (final d in q.docs.reversed) {
+      final m = d.data();
+      final at = m['at'];
+      final fresh = at is! Timestamp || DateTime.now().difference(at.toDate()).inSeconds.abs() < 90;
+      if (!fresh || !_seenWins.add(d.id)) continue;
+      if ((m['amount'] as num? ?? 0) >= _bigWin) _winQueue.add(m);
+    }
+    _showNextWin(overlay);
+  }, onError: (_) {
+    _winSub = null;
+  });
+}
+
+Future<void> _showNextWin(OverlayState overlay) async {
+  if (_winShowing || _winQueue.isEmpty) return;
+  _winShowing = true;
+  final m = _winQueue.removeAt(0);
+  var id = '';
+  try {
+    final u = await _db.collection('users').doc('${m['uid']}').get();
+    id = '${u.data()?['numericId'] ?? ''}';
+  } catch (_) {}
+  final who = id.isEmpty ? '${m['name']}' : id;
+  final o = OverlayEntry(builder: (ctx) => Positioned(left: 10, right: 10,
+    top: MediaQuery.of(ctx).padding.top + 90, // below the rocket banner
+    child: IgnorePointer(child: Material(color: Colors.transparent, child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(30),
+          gradient: const LinearGradient(colors: [Color(0xFF6A1FD0), Color(0xFFB0308F)]),
+          border: Border.all(color: C.gold, width: 2)),
+      child: Text('🏆 Win ($who) ${_k(m['amount'])} coin\n${m['name']}',
+          textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: Colors.white)))))));
+  overlay.insert(o);
+  await Future.delayed(const Duration(seconds: 5));
+  o.remove();
+  _winShowing = false;
+  _showNextWin(overlay);
 }
 
 StreamSubscription? _launchSub;
@@ -824,6 +906,14 @@ class Voice {
   static final stage = ValueNotifier<int>(0);
   static final cams = <int>{};
   static bool camOn = false;
+  static bool dj = false; // this phone is sharing a music file
+  static void setDj(bool on) {
+    if (dj == on) return;
+    dj = on;
+    _apply();
+  }
+
+  static void engineJob(Future<void> Function(RtcEngine e) job) => _run(() async => job(await _engine()));
   static String step = '';
   static void _redraw() => stage.value++;
   static Future<void> _queue = Future.value();
@@ -846,6 +936,7 @@ class Voice {
     await e.initialize(RtcEngineContext(
         appId: id, channelProfile: ChannelProfileType.channelProfileLiveBroadcasting));
     e.registerEventHandler(RtcEngineEventHandler(
+      onAudioMixingStateChanged: (state, reason) => RoomMusic.mixing(state, reason),
       onConnectionStateChanged: (connection, state, reason) {
         problem.value = state == ConnectionStateType.connectionStateFailed
             ? 'Voice failed: ${reason.name}' : '';
@@ -878,6 +969,7 @@ class Voice {
 
   static void join(String id) {
     if (room == id) return;
+    RoomMusic.leave();
     final old = room;
     room = id;
     seated = false;
@@ -904,10 +996,16 @@ class Voice {
     final e = await _engine();
     step = 'update';
     await e.updateChannelMediaOptions(ChannelMediaOptions(
-        clientRoleType: seated || camOn ? ClientRoleType.clientRoleBroadcaster : ClientRoleType.clientRoleAudience,
-        publishMicrophoneTrack: seated && micOn, publishCameraTrack: camOn));
+        clientRoleType: seated || camOn || dj ? ClientRoleType.clientRoleBroadcaster : ClientRoleType.clientRoleAudience,
+        publishMicrophoneTrack: (seated && micOn) || dj, publishCameraTrack: camOn));
     step = 'mic';
-    if (seated) await e.muteLocalAudioStream(!micOn);
+    // while sharing music the stream stays on; a closed mic is only silenced
+    await e.adjustRecordingSignalVolume(dj && !(seated && micOn) ? 0 : 100);
+    if (dj) {
+      await e.muteLocalAudioStream(false);
+    } else if (seated) {
+      await e.muteLocalAudioStream(!micOn);
+    }
   });
 
   static void seat(bool sitting) {
@@ -984,6 +1082,7 @@ class Voice {
 
   static void leave() {
     if (room == null) return;
+    RoomMusic.leave();
     stopCamera();
     room = null;
     seated = false;
@@ -1112,6 +1211,7 @@ class RoomGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     ensureId();
     watchLaunches(context);
+    watchWins(context);
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
     stream: _db.collection('rooms').orderBy('at', descending: true).limit(30).snapshots(),
     builder: (context, s) {
@@ -1911,6 +2011,8 @@ class _RoomState extends State<RoomPage> {
           if (y < 210 && x < 180) {
             showModalBottomSheet(context: context, isScrollControlled: true,
                 backgroundColor: const Color(0xF21B0648), builder: (_) => const Treasure());
+          } else if (y > 645 && y < 790 && x > 510 && x < 665) {
+            _boss ? openMusic(context) : _say(context, 'Only owner or admin');
           } else if (y > 790 && x < 185) {
             _boss ? _clearChat() : _say(context, 'Only owner or admin');
           } else if (y > 790 && x < 350) {
@@ -2000,8 +2102,16 @@ class _RoomState extends State<RoomPage> {
         final my = m.entries.where((e) => e.value['uid'] == _uid);
         if (s.hasData) _mine = my.isEmpty ? null : my.first.key;
         Voice.join(widget.id);
+        RoomMusic.watch(context, widget.id);
         if (s.hasData) Voice.seat(_mine != null);
         return Column(children: [
+          ValueListenableBuilder<int>(valueListenable: RoomMusic.changed,
+              builder: (_, __, ___) => PopScope(
+                  canPop: !RoomMusic.active,
+                  onPopInvokedWithResult: (didPop, _) {
+                    if (!didPop) _minimize(cover);
+                  },
+                  child: const SizedBox.shrink())),
           ValueListenableBuilder<String>(valueListenable: Voice.problem,
               builder: (_, p, __) => p.isEmpty ? const SizedBox.shrink()
                   : Text(p, style: const TextStyle(color: Colors.redAccent, fontSize: 12))),
