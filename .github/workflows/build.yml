@@ -24,7 +24,7 @@ jobs:
           sed -i "1i import 'rooms.dart';" home_tab.dart
           sed -i 's#https://${Firebase.app().options.projectId}.web.app/#https://hasib56149.github.io/hr-party-link/#' referral_page.dart
       - run: |
-          cp lib/screens/rooms.dart lib/screens/ludo.dart hr_party/lib/screens/
+          cp lib/screens/rooms.dart lib/screens/ludo.dart music.dart hr_party/lib/screens/
           cp pubspec.yaml hr_party/
           mkdir -p hr_party/assets/ludo
           cp dice.mp3 home.mp3 move.mp3 hr_party/assets/ludo/
